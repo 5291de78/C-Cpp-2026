@@ -1,5 +1,7 @@
 #include "localgame.h"
 
+#include <cstring>
+
 void LocalGame::reset() {
     memset(grid_, 0, sizeof(grid_));
     moves_.clear();

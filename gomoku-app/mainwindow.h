@@ -36,4 +36,5 @@ private:
     GameScreen* game_ = nullptr;
     WatchScreen* watch_ = nullptr;
     LocalGameScreen* localGame_ = nullptr;
+    QMetaObject::Connection connFailedConn_;
 };

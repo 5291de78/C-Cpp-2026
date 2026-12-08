@@ -6,6 +6,7 @@
 #include <QtConcurrent/QtConcurrent>
 
 #include <QFrame>
+#include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
@@ -29,8 +30,7 @@ static QString effortText(const QString& effort) {
 }
 
 LocalGameScreen::LocalGameScreen(int humanColor, const QString& effort, QWidget* parent)
-    : QWidget(parent), humanColor_(humanColor), effort_(effort),
-      watcher_(new QFutureWatcher<std::vector<std::vector<int>>>(this)) {
+    : QWidget(parent), humanColor_(humanColor), effort_(effort) {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(16, 12, 16, 10);
     root->setSpacing(8);
@@ -158,24 +158,13 @@ LocalGameScreen::LocalGameScreen(int humanColor, const QString& effort, QWidget*
     });
     connect(leaveBtn, &QPushButton::clicked, this, &LocalGameScreen::leaveRequested);
 
-    connect(watcher_, &QFutureWatcher<std::vector<std::vector<int>>>::finished, this, [this]() {
-        thinking_ = false;
-        const auto result = watcher_->result();
-        if (!over_ && game_.moveCount() == aiStartMoves_ && !result.empty()
-            && game_.turnColor() == aiColor()) {
-            applyMove(result[0][0], result[0][1], aiColor());
-        } else {
-            refreshTurn();
-        }
-    });
-
     refreshCards();
     refreshTurn();
 }
 
 LocalGameScreen::~LocalGameScreen() {
-    watcher_->cancel();
-    watcher_->waitForFinished();
+    // 不等待在途 AI 搜索：序号失效后回调自动丢弃，watcher 随线程结束自行销毁
+    ++aiSeq_;
 }
 
 void LocalGameScreen::applyMove(int r, int c, int color) {
@@ -235,7 +224,24 @@ void LocalGameScreen::startAi() {
     board_->setReadOnly(true);
     const auto board = localai::toEngineBoard(game_.moves(), aiColor());
     const int depth = localai::depthFromEffort(effort_);
-    watcher_->setFuture(QtConcurrent::run([board, depth]() {
+    const int seq = ++aiSeq_;
+    // watcher 无父对象：页面销毁后回调随 context 断开，搜索结束后 watcher 自行销毁
+    auto* watcher = new QFutureWatcher<std::vector<std::vector<int>>>;
+    connect(watcher, &QFutureWatcher<std::vector<std::vector<int>>>::finished,
+            watcher, &QObject::deleteLater);
+    connect(watcher, &QFutureWatcher<std::vector<std::vector<int>>>::finished,
+            this, [this, watcher, seq]() {
+        const auto result = watcher->result();
+        if (seq != aiSeq_) return; // 陈旧结果丢弃（重新开始/离开对局）
+        thinking_ = false;
+        if (!over_ && game_.moveCount() == aiStartMoves_ && !result.empty()
+            && game_.turnColor() == aiColor()) {
+            applyMove(result[0][0], result[0][1], aiColor());
+        } else {
+            refreshTurn();
+        }
+    });
+    watcher->setFuture(QtConcurrent::run([board, depth]() {
         return GomokuAI::aiMove(board, depth);
     }));
 }
@@ -280,8 +286,7 @@ void LocalGameScreen::finish(int winnerColor) {
 }
 
 void LocalGameScreen::restart() {
-    watcher_->cancel();
-    watcher_->waitForFinished();
+    ++aiSeq_; // 在途搜索结果作废，不阻塞等待
     thinking_ = false;
     over_ = false;
     game_.reset();

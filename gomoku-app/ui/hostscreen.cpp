@@ -4,6 +4,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QFormLayout>
+#include <QIntValidator>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -73,6 +74,7 @@ HostScreen::HostScreen(QWidget* parent) : QWidget(parent) {
     auto* portRow = new QHBoxLayout;
     portEdit_ = new QLineEdit(st.value(QStringLiteral("profile/lastPort"),
                                        QStringLiteral("9600")).toString());
+    portEdit_->setValidator(new QIntValidator(1, 65535, this));
     portEdit_->setFixedWidth(160);
     portRow->addWidget(portEdit_);
     portRow->addWidget(new QLabel(QStringLiteral("其他玩家通过 本机 IP 加端口 加入")));

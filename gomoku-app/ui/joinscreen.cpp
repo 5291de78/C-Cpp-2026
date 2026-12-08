@@ -2,6 +2,7 @@
 
 #include <QCheckBox>
 #include <QFormLayout>
+#include <QIntValidator>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -57,6 +58,7 @@ JoinScreen::JoinScreen(QWidget* parent) : QWidget(parent) {
     hostEdit_->setPlaceholderText(QStringLiteral("192.168.x.x"));
     portEdit_ = new QLineEdit(st.value(QStringLiteral("profile/lastPort"),
                                        QStringLiteral("9600")).toString());
+    portEdit_->setValidator(new QIntValidator(1, 65535, this));
     portEdit_->setFixedWidth(100);
     auto* testBtn = new QPushButton(QStringLiteral("测试连接"));
     addrRow->addWidget(hostEdit_);

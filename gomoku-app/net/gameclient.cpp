@@ -67,6 +67,10 @@ void GameClient::sendResign() {
 
 void GameClient::onReadyRead() {
     buf_.append(sock_->readAll());
+    if (buf_.size() > 64 * 1024) { // 缓冲区超限，断开异常连接
+        sock_->disconnectFromHost();
+        return;
+    }
     QJsonObject obj;
     while (proto::takeFrame(buf_, obj)) handle(obj);
 }
@@ -89,8 +93,9 @@ void GameClient::handle(const QJsonObject& obj) {
         }
         emit welcomeReceived();
     } else if (type == QLatin1String(proto::type::Move)) {
-        const int r = obj[QStringLiteral("row")].toInt();
-        const int c = obj[QStringLiteral("col")].toInt();
+        const int r = obj[QStringLiteral("row")].toInt(-1);
+        const int c = obj[QStringLiteral("col")].toInt(-1);
+        if (!proto::validCoord(r, c)) return; // 丢弃越界坐标，防御恶意服务端
         const int by = obj[QStringLiteral("by")].toString() == QLatin1String("black") ? 1 : 2;
         emit movePlayed(r, c, by);
     } else if (type == QLatin1String(proto::type::Chat)) {

@@ -84,6 +84,10 @@ void GameServer::onNewConnection() {
 
 void GameServer::onReadyRead(QTcpSocket* sock) {
     bufs_[sock].append(sock->readAll());
+    if (bufs_[sock].size() > 64 * 1024) { // 缓冲区超限，断开异常连接
+        sock->disconnectFromHost();
+        return;
+    }
     QJsonObject obj;
     while (proto::takeFrame(bufs_[sock], obj)) handleMessage(sock, obj);
 }
@@ -94,6 +98,8 @@ void GameServer::onDisconnected(QTcpSocket* sock) {
     if (sock == player_) {
         player_ = nullptr;
         playerName_.clear();
+        undoPending_ = false;
+        drawPending_ = false;
         if (!over_) {
             over_ = true;
             const QString text = QStringLiteral("对手已断开连接");
@@ -101,9 +107,8 @@ void GameServer::onDisconnected(QTcpSocket* sock) {
                        {QStringLiteral("text"), text}});
             emit peerLeft(text);
         }
-    } else if (watchers_.removeAll(sock) > 0) {
-        broadcastWatcherCount();
     }
+    if (watchers_.removeAll(sock) > 0) broadcastWatcherCount();
     sock->deleteLater();
 }
 
@@ -111,6 +116,7 @@ void GameServer::handleMessage(QTcpSocket* sock, const QJsonObject& obj) {
     const QString type = obj[QStringLiteral("type")].toString();
 
     if (type == QLatin1String(proto::type::Join)) {
+        if (names_.contains(sock)) return; // 已 join，忽略重复 join
         QString name = obj[QStringLiteral("name")].toString().trimmed();
         if (name.isEmpty()) name = QStringLiteral("玩家");
         names_[sock] = name;
@@ -136,7 +142,7 @@ void GameServer::handleMessage(QTcpSocket* sock, const QJsonObject& obj) {
         if (sock != player_ || over_) return;
         const int r = obj[QStringLiteral("row")].toInt(-1);
         const int c = obj[QStringLiteral("col")].toInt(-1);
-        if (r < 0 || r >= 15 || c < 0 || c >= 15 || grid_[r][c] != 0) {
+        if (!proto::validCoord(r, c) || grid_[r][c] != 0) {
             sendTo(sock, {{QStringLiteral("type"), proto::type::Error},
                           {QStringLiteral("text"), QStringLiteral("非法落子位置")}});
             return;
@@ -148,8 +154,9 @@ void GameServer::handleMessage(QTcpSocket* sock, const QJsonObject& obj) {
         }
         applyMove(r, c, playerColor());
     } else if (type == QLatin1String(proto::type::Chat)) {
-        const QString text = obj[QStringLiteral("text")].toString().trimmed();
+        QString text = obj[QStringLiteral("text")].toString().trimmed();
         if (text.isEmpty()) return;
+        if (text.size() > 500) text = text.left(500); // 截断超长文本
         const QString name = names_.value(sock);
         const QString time = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
         broadcast({{QStringLiteral("type"), proto::type::Chat},
@@ -158,15 +165,24 @@ void GameServer::handleMessage(QTcpSocket* sock, const QJsonObject& obj) {
                    {QStringLiteral("time"), time}});
         emit chatReceived(name, text, time);
     } else if (type == QLatin1String(proto::type::UndoReq)) {
-        if (sock == player_ && !over_ && !moves_.isEmpty()) emit undoRequested();
+        if (sock == player_ && !over_ && !moves_.isEmpty() && !undoPending_) {
+            undoPending_ = true; // 转发给房主，等待房主响应
+            emit undoRequested();
+        }
     } else if (type == QLatin1String(proto::type::UndoResp)) {
-        if (sock != player_ || over_) return;
+        // 仅当服务端确实转发过悔棋申请（房主发起、待玩家响应）时才接受
+        if (sock != player_ || over_ || !undoPending_) return;
+        undoPending_ = false;
         if (obj[QStringLiteral("accept")].toBool()) applyUndo();
         else emit undoRejected();
     } else if (type == QLatin1String(proto::type::DrawReq)) {
-        if (sock == player_ && !over_) emit drawRequested();
+        if (sock == player_ && !over_ && !drawPending_) {
+            drawPending_ = true;
+            emit drawRequested();
+        }
     } else if (type == QLatin1String(proto::type::DrawResp)) {
-        if (sock != player_ || over_) return;
+        if (sock != player_ || over_ || !drawPending_) return;
+        drawPending_ = false;
         if (obj[QStringLiteral("accept")].toBool())
             finishGame(QStringLiteral("draw"), QStringLiteral("draw_agreed"));
         else
@@ -182,7 +198,7 @@ void GameServer::handleMessage(QTcpSocket* sock, const QJsonObject& obj) {
 
 void GameServer::sendMove(int r, int c) {
     if (!player_ || over_) return;
-    if (r < 0 || r >= 15 || c < 0 || c >= 15 || grid_[r][c] != 0) return;
+    if (!proto::validCoord(r, c) || grid_[r][c] != 0) return;
     if (turnColor() != hostColor()) return;
     applyMove(r, c, hostColor());
 }
@@ -199,12 +215,15 @@ void GameServer::sendChat(const QString& text) {
 }
 
 void GameServer::sendUndoReq() {
-    if (player_ && !over_ && !moves_.isEmpty())
+    if (player_ && !over_ && !moves_.isEmpty() && !undoPending_) {
+        undoPending_ = true;
         sendTo(player_, {{QStringLiteral("type"), proto::type::UndoReq}});
+    }
 }
 
 void GameServer::sendUndoResp(bool accept) {
-    if (over_) return;
+    if (over_ || !undoPending_) return;
+    undoPending_ = false;
     if (accept) applyUndo();
     else if (player_)
         sendTo(player_, {{QStringLiteral("type"), proto::type::UndoResp},
@@ -212,11 +231,15 @@ void GameServer::sendUndoResp(bool accept) {
 }
 
 void GameServer::sendDrawReq() {
-    if (player_ && !over_) sendTo(player_, {{QStringLiteral("type"), proto::type::DrawReq}});
+    if (player_ && !over_ && !drawPending_) {
+        drawPending_ = true;
+        sendTo(player_, {{QStringLiteral("type"), proto::type::DrawReq}});
+    }
 }
 
 void GameServer::sendDrawResp(bool accept) {
-    if (over_) return;
+    if (over_ || !drawPending_) return;
+    drawPending_ = false;
     if (accept) {
         finishGame(QStringLiteral("draw"), QStringLiteral("draw_agreed"));
     } else if (player_) {
@@ -265,6 +288,8 @@ void GameServer::applyUndo() {
 void GameServer::finishGame(const QString& result, const QString& reason) {
     if (over_) return;
     over_ = true;
+    undoPending_ = false;
+    drawPending_ = false;
     broadcast({{QStringLiteral("type"), proto::type::GameOver},
                {QStringLiteral("result"), result},
                {QStringLiteral("reason"), reason}});

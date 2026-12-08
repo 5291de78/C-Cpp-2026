@@ -1,6 +1,5 @@
 #pragma once
 
-#include <QFutureWatcher>
 #include <QWidget>
 
 #include "../core/localgame.h"
@@ -36,6 +35,7 @@ private:
     bool over_ = false;
     bool thinking_ = false;
     int aiStartMoves_ = 0;
+    int aiSeq_ = 0; // 递增序号，用于丢弃迟到的 AI 结果
 
     BoardWidget* board_;
     QLabel* statusText_;
@@ -49,6 +49,4 @@ private:
     QPushButton* undoBtn_;
     QPushButton* resignBtn_;
     QPushButton* restartBtn_;
-
-    QFutureWatcher<std::vector<std::vector<int>>>* watcher_;
 };

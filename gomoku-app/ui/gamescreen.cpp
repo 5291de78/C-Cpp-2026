@@ -1,6 +1,7 @@
 #include "gamescreen.h"
 
 #include "../ai/localai.h"
+#include "../core/protocol.h"
 #include "../net/gamelink.h"
 #include "aimodedialog.h"
 #include "boardwidget.h"
@@ -8,6 +9,7 @@
 
 #include <QtConcurrent/QtConcurrent>
 
+#include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -32,8 +34,7 @@ GameScreen::GameScreen(GameLink* link, int myColor, const QString& myName,
                        int hostColor, bool allowAI, bool peerJoined, QWidget* parent)
     : QWidget(parent), link_(link), myColor_(myColor), hostColor_(hostColor),
       myName_(myName), oppName_(oppName), room_(room), allowAI_(allowAI),
-      peerJoined_(peerJoined),
-      watcher_(new QFutureWatcher<std::vector<std::vector<int>>>(this)) {
+      peerJoined_(peerJoined) {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(16, 12, 16, 10);
     root->setSpacing(8);
@@ -240,24 +241,13 @@ GameScreen::GameScreen(GameLink* link, int myColor, const QString& myName,
         Q_UNUSED(myAiBtn);
     });
 
-    connect(watcher_, &QFutureWatcher<std::vector<std::vector<int>>>::finished, this, [this]() {
-        thinking_ = false;
-        const auto result = watcher_->result();
-        if (aiOn_ && !over_ && moves_.size() == aiStartMoves_ && !result.empty()) {
-            link_->sendMove(result[0][0], result[0][1]);
-        } else {
-            refreshTurn();
-        }
-    });
-
     refreshCards();
     refreshTurn();
 }
 
 GameScreen::~GameScreen() {
-    if (llm_) llm_->cancel();
-    watcher_->cancel();
-    watcher_->waitForFinished();
+    // 不等待在途 AI 搜索：序号失效后回调自动丢弃，watcher 随线程结束自行销毁
+    ++aiSeq_;
 }
 
 void GameScreen::setPeerJoined(const QString& name) {
@@ -335,6 +325,7 @@ void GameScreen::refreshTurn() {
 }
 
 void GameScreen::onMovePlayed(int r, int c, int color) {
+    if (!proto::validCoord(r, c)) return; // 防御：丢弃越界坐标
     moves_.append({r, c});
     board_->placeStone(r, c, color);
     refreshCards();
@@ -342,11 +333,14 @@ void GameScreen::onMovePlayed(int r, int c, int color) {
 }
 
 void GameScreen::computeWinLine(int r, int c, int color) {
+    if (!proto::validCoord(r, c)) return;
     static const int DR[4] = {0, 1, 1, 1};
     static const int DC[4] = {1, 0, 1, -1};
     int grid[15][15]{};
-    for (int i = 0; i < moves_.size(); ++i)
+    for (int i = 0; i < moves_.size(); ++i) {
+        if (!proto::validCoord(moves_[i].first, moves_[i].second)) continue;
         grid[moves_[i].first][moves_[i].second] = (i % 2 == 0) ? 1 : 2;
+    }
     for (int d = 0; d < 4; ++d) {
         QVector<QPair<int, int>> line{{r, c}};
         for (int s = 1; s < 5; ++s) {
@@ -395,7 +389,7 @@ void GameScreen::setAiOn(bool on) {
     aiOn_ = on;
     if (!on) {
         thinking_ = false;
-        watcher_->cancel();
+        ++aiSeq_; // 使在途搜索结果作废，不阻塞等待
         if (llm_) llm_->cancel();
     }
     refreshCards();
@@ -432,11 +426,27 @@ void GameScreen::startAi() {
         llm_->requestMove(moves_, myColor_, cfg);
         return;
     }
-    // 本地程序插件：异步调用引擎
+    // 本地程序插件：异步调用引擎（固定深度 3，与 LLM 思考级别解耦）
     const auto board = localai::toEngineBoard(moves_, myColor_);
-    const int depth = localai::depthFromEffort(LlmSettingsDialog::currentConfig().effort);
-    watcher_->setFuture(QtConcurrent::run([board, depth]() {
-        return GomokuAI::aiMove(board, depth);
+    const int seq = ++aiSeq_;
+    // watcher 无父对象：页面销毁后回调随 context 断开，搜索结束后 watcher 自行销毁
+    auto* watcher = new QFutureWatcher<std::vector<std::vector<int>>>;
+    connect(watcher, &QFutureWatcher<std::vector<std::vector<int>>>::finished,
+            watcher, &QObject::deleteLater);
+    connect(watcher, &QFutureWatcher<std::vector<std::vector<int>>>::finished,
+            this, [this, watcher, seq]() {
+        const auto result = watcher->result();
+        if (seq != aiSeq_) return; // 陈旧结果丢弃
+        thinking_ = false;
+        if (aiOn_ && !over_ && moves_.size() == aiStartMoves_ && !result.empty()
+            && proto::validCoord(result[0][0], result[0][1])) {
+            link_->sendMove(result[0][0], result[0][1]);
+        } else {
+            refreshTurn();
+        }
+    });
+    watcher->setFuture(QtConcurrent::run([board]() {
+        return GomokuAI::aiMove(board, 3);
     }));
 }
 

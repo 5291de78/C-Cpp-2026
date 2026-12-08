@@ -1,6 +1,5 @@
 #pragma once
 
-#include <QFutureWatcher>
 #include <QWidget>
 
 #include "../ai/llmplayer.h"
@@ -37,7 +36,6 @@ private:
     void setAiOn(bool on);
     void startAi();
     void computeWinLine(int r, int c, int color);
-    QString turnText() const;
     bool myTurn() const;
 
     GameLink* link_; // 不拥有
@@ -72,6 +70,6 @@ private:
     QPushButton* drawBtn_;
     QPushButton* resignBtn_;
 
-    QFutureWatcher<std::vector<std::vector<int>>>* watcher_;
+    int aiSeq_ = 0; // 递增序号，用于丢弃迟到的 AI 结果
     LlmPlayer* llm_ = nullptr;
 };

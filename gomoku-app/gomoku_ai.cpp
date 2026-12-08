@@ -178,7 +178,7 @@ std::vector<std::pair<int, int>> GomokuAI::candidates(int p, int limit) {
 }
 
 long long GomokuAI::negamax(int depth, long long alpha, long long beta, int p) {
-    if (depth == 0) return evaluate(p);
+    if (depth <= 0) return evaluate(p);
     auto moves = candidates(p, breadth_);
     if (moves.empty()) return 0;
 

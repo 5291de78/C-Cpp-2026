@@ -22,11 +22,13 @@ private:
     void fail(const QString& why);
     void pass();
     void scheduleMoves();
+    void checkPoint0(); // 奇数手悔棋 + 伪造响应忽略
     void checkPoint1(); // 前 4 手完成
     void onUndoRequested();
     void checkPoint2(); // 悔棋完成
     void aiVerify();
     void localGameVerify(); // 人机模式纯逻辑：轮流落子/悔棋/五连判胜
+    void protocolVerify();  // takeFrame 坏帧 / validCoord
     void finalCheck();
 
     GameServer* server_ = nullptr;

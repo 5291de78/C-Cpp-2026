@@ -2,6 +2,7 @@
 
 #include "ai/localai.h"
 #include "core/localgame.h"
+#include "core/protocol.h"
 #include "net/gameclient.h"
 #include "net/gameserver.h"
 
@@ -128,9 +129,8 @@ void SelfTest::start() {
             client_->sendChat(QStringLiteral("你好"));
             QTimer::singleShot(150, this,
                                [this]() { server_->sendChat(QStringLiteral("欢迎")); });
-            // 阶段 4：前 4 手
+            // 阶段 4：奇数手悔棋 → 前 4 手
             scheduleMoves();
-            QTimer::singleShot(1500, this, &SelfTest::checkPoint1);
         });
         watcher_->connectToServer(QStringLiteral("127.0.0.1"), server_->actualPort(),
                                   QStringLiteral("观众甲"), QStringLiteral("watcher"));
@@ -140,7 +140,10 @@ void SelfTest::start() {
 }
 
 void SelfTest::scheduleMoves() {
-    // 黑（房主）白（客户端）交替，最终黑在 7 列 7-11 行连成五子
+    // 期望队列：先 1 手（随后奇数手悔棋撤掉），再黑（房主）白（客户端）交替，
+    // 最终黑在 7 列 7-11 行连成五子
+    clientMoves_.append({14, 14, 1});
+    watcherMoves_.append({14, 14, 1});
     const QVector<QPair<int, int>> seq = {
         {7, 7}, {7, 8}, {8, 7}, {8, 8},   // 前 4 手（悔棋撤掉后 2 手）
         {8, 7}, {8, 8}, {9, 7}, {9, 8}, {10, 7}, {10, 8}, {11, 7},
@@ -150,11 +153,29 @@ void SelfTest::scheduleMoves() {
         clientMoves_.append({seq[i].first, seq[i].second, color});
         watcherMoves_.append({seq[i].first, seq[i].second, color});
     }
-    // 前 4 手（撤销后重下 2 手，客户端会再收到一次 {8,7},{8,8}）
+    // 阶段 4a：1 手后客户端申请悔棋 → 只撤 1 手（奇数手用例）
+    QTimer::singleShot(100, this, [this]() { server_->sendMove(14, 14); });
+    QTimer::singleShot(300, this, [this]() { client_->sendUndoReq(); });
+    QTimer::singleShot(900, this, &SelfTest::checkPoint0);
+}
+
+void SelfTest::checkPoint0() {
+    // 奇数手悔棋：只撤 1 手
+    if (clientUndo_ != 1 || watcherUndo_ != 1 || serverUndo_ != 1)
+        return fail(QStringLiteral("奇数手悔棋应撤 1 手 c=%1 w=%2 s=%3")
+                        .arg(clientUndo_).arg(watcherUndo_).arg(serverUndo_));
+    if (server_->moveCount() != 0) return fail(QStringLiteral("奇数手悔棋后手数应为 0"));
+
+    // 阶段 4b：无待决请求时伪造 undo_resp/draw_resp，应被忽略（棋局不变）
+    client_->sendUndoResp(true);
+    client_->sendDrawResp(true);
+
+    // 阶段 4c：前 4 手（撤销后重下 2 手，客户端会再收到一次 {8,7},{8,8}）
     QTimer::singleShot(100, this, [this]() { server_->sendMove(7, 7); });
     QTimer::singleShot(200, this, [this]() { client_->sendMove(7, 8); });
     QTimer::singleShot(300, this, [this]() { server_->sendMove(8, 7); });
     QTimer::singleShot(400, this, [this]() { client_->sendMove(8, 8); });
+    QTimer::singleShot(1000, this, &SelfTest::checkPoint1);
 }
 
 void SelfTest::checkPoint1() {
@@ -162,6 +183,11 @@ void SelfTest::checkPoint1() {
     if (!serverChat_.isEmpty() || !clientChat_.isEmpty() || !watcherChat_.isEmpty())
         return fail(QStringLiteral("聊天未全部送达"));
     if (watcherCountSeen_ != 1) return fail(QStringLiteral("旁观人数通知错误"));
+    // 伪造响应被忽略的证据：没有新增撤销、没有提前终局
+    if (clientUndo_ != 1 || serverUndo_ != 1)
+        return fail(QStringLiteral("无待决请求的 undo_resp 未被忽略"));
+    if (!serverGameOver_.isEmpty() || !clientGameOver_.isEmpty())
+        return fail(QStringLiteral("无待决请求的 draw_resp 未被忽略"));
 
     // 阶段 5：客户端申请悔棋，房主同意
     client_->sendUndoReq();
@@ -174,13 +200,14 @@ void SelfTest::onUndoRequested() {
 }
 
 void SelfTest::checkPoint2() {
-    if (clientUndo_ != 2 || watcherUndo_ != 2 || serverUndo_ != 2)
+    // 撤销总数 = 奇数手 1 + 本次 2 = 3
+    if (clientUndo_ != 3 || watcherUndo_ != 3 || serverUndo_ != 3)
         return fail(QStringLiteral("悔棋撤销数错误 c=%1 w=%2 s=%3")
                         .arg(clientUndo_).arg(watcherUndo_).arg(serverUndo_));
     if (server_->moveCount() != 2) return fail(QStringLiteral("悔棋后手数错误"));
 
-    // 客户端在房主回合落子，应收到错误
-    client_->sendMove(7, 7);
+    // 客户端在房主回合落子（合法空点），应收到“还没轮到你落子”
+    client_->sendMove(3, 3);
 
     // 阶段 6：本地 AI 适配验证（黑方视角，当前轮到黑）
     aiVerify();
@@ -258,8 +285,27 @@ void SelfTest::localGameVerify() {
     if (g3.turnColor() != 2) return fail(QStringLiteral("AI 先行后应轮到白棋"));
 }
 
+void SelfTest::protocolVerify() {
+    // takeFrame：坏帧丢弃后，同缓冲区的后续合法帧仍须被处理
+    QByteArray buf = "not-json\n{\"broken\":\n{\"type\":\"chat\",\"text\":\"x\"}\n";
+    QJsonObject out;
+    if (!proto::takeFrame(buf, out))
+        return fail(QStringLiteral("takeFrame 未取到坏帧之后的合法帧"));
+    if (out[QStringLiteral("type")].toString() != QLatin1String("chat"))
+        return fail(QStringLiteral("takeFrame 取到的帧内容错误"));
+    if (proto::takeFrame(buf, out)) return fail(QStringLiteral("takeFrame 应返回 false"));
+
+    // validCoord：边界检查
+    if (!proto::validCoord(0, 0) || !proto::validCoord(14, 14) || !proto::validCoord(7, 7))
+        return fail(QStringLiteral("validCoord 合法坐标被误判"));
+    if (proto::validCoord(-1, 0) || proto::validCoord(0, 15) || proto::validCoord(15, 15)
+        || proto::validCoord(100, -100))
+        return fail(QStringLiteral("validCoord 越界坐标被误判"));
+}
+
 void SelfTest::finalCheck() {
-    if (clientError_.isEmpty()) return fail(QStringLiteral("非法落子未收到错误提示"));
+    if (clientError_ != QStringLiteral("还没轮到你落子"))
+        return fail(QStringLiteral("回合校验错误提示不符，实际：") + clientError_);
     if (clientGameOver_ != QLatin1String("black_win"))
         return fail(QStringLiteral("客户端未收到黑胜，实际：") + clientGameOver_);
     if (serverGameOver_ != QLatin1String("black_win"))
@@ -272,6 +318,7 @@ void SelfTest::finalCheck() {
     if (server_->moveCount() != 9)
         return fail(QStringLiteral("最终手数应为 9，实际 %1").arg(server_->moveCount()));
     localGameVerify();
+    protocolVerify();
     if (done_) return;
     pass();
 }

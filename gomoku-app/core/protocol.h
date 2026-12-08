@@ -29,18 +29,27 @@ inline QByteArray encode(const QJsonObject& obj) {
     return QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n';
 }
 
-// 从缓冲区中取出一条完整 JSON 帧；没有完整帧时返回 false。
+// 棋盘坐标合法性（0 起始，15x15）。
+inline bool validCoord(int r, int c) {
+    return r >= 0 && r < 15 && c >= 0 && c < 15;
+}
+
+// 从缓冲区中取出下一条合法 JSON 帧。
+// 坏帧（空行/解析失败/非对象）直接丢弃并继续向后扫描，不阻塞后续帧；
+// 缓冲区中没有完整帧时返回 false。
 inline bool takeFrame(QByteArray& buf, QJsonObject& out) {
-    int idx = buf.indexOf('\n');
-    if (idx < 0) return false;
-    QByteArray line = buf.left(idx);
-    buf.remove(0, idx + 1);
-    if (line.trimmed().isEmpty()) return false;
-    QJsonParseError err{};
-    QJsonDocument doc = QJsonDocument::fromJson(line, &err);
-    if (err.error != QJsonParseError::NoError || !doc.isObject()) return false;
-    out = doc.object();
-    return true;
+    for (;;) {
+        const int idx = buf.indexOf('\n');
+        if (idx < 0) return false;
+        const QByteArray line = buf.left(idx);
+        buf.remove(0, idx + 1);
+        if (line.trimmed().isEmpty()) continue; // 空行：丢弃
+        QJsonParseError err{};
+        const QJsonDocument doc = QJsonDocument::fromJson(line, &err);
+        if (err.error != QJsonParseError::NoError || !doc.isObject()) continue; // 坏帧：丢弃
+        out = doc.object();
+        return true;
+    }
 }
 
 } // namespace proto

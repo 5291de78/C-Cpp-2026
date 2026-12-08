@@ -29,14 +29,16 @@ signals:
 
 private:
     void sendRequest();
-    void onReply(QNetworkReply* reply);
+    void onReply(QNetworkReply* reply, int requestId);
     QString boardText() const;
     bool parseMove(const QString& content, int& row, int& col) const;
 
     QNetworkAccessManager* nam_;
+    QNetworkReply* current_ = nullptr;
     QVector<QPair<int, int>> moves_;
     int myColor_ = 1;
     Config cfg_;
     int attempt_ = 0;
+    int requestId_ = 0; // 递增，用于丢弃陈旧回复
     bool cancelled_ = false;
 };

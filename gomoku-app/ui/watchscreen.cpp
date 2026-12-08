@@ -83,6 +83,11 @@ WatchScreen::WatchScreen(GameClient* client, QWidget* parent)
     hint->setObjectName(QStringLiteral("sub"));
     hint->setAlignment(Qt::AlignCenter);
     side->addWidget(hint);
+    auto* leaveBtn = new QPushButton(QStringLiteral("离开房间"));
+    leaveBtn->setFlat(true);
+    leaveBtn->setStyleSheet(QStringLiteral("color:#5F6368;"));
+    side->addWidget(leaveBtn);
+    connect(leaveBtn, &QPushButton::clicked, this, &WatchScreen::leaveRequested);
     root->addLayout(side);
     side->setContentsMargins(0, 0, 0, 0);
     root->setStretch(0, 1);

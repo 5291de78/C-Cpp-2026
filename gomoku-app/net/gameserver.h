@@ -73,5 +73,7 @@ private:
     bool hostBlack_ = true;
     QString hostName_;
     bool over_ = false;
+    bool undoPending_ = false; // 有待决的悔棋申请（已转发、尚未响应）
+    bool drawPending_ = false; // 有待决的和棋申请
     QString roomCode_;
 };

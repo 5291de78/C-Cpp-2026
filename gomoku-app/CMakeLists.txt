@@ -63,6 +63,9 @@ target_link_libraries(gomoku PRIVATE Qt6::Widgets Qt6::Network Qt6::Concurrent)
 if (MINGW)
     target_link_options(gomoku PRIVATE -static-libgcc -static-libstdc++ -static)
 endif()
+
+# MSVC 下源文件按 UTF-8 编译
+target_compile_options(gomoku PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
 if(MINGW)
     target_link_options(gomoku PRIVATE -static-libgcc -static-libstdc++
         -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)

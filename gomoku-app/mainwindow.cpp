@@ -37,6 +37,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         stack_->setCurrentWidget(joinScreen_);
     });
     connect(home_, &HomeScreen::watchRequested, this, [this]() {
+        watchConn_->setConnecting(false); // 复位连接按钮状态
         resize(960, 760);
         stack_->setCurrentWidget(watchConn_);
     });
@@ -58,7 +59,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     connect(hostScreen_, &HostScreen::backRequested, this, &MainWindow::showHome);
     connect(joinScreen_, &JoinScreen::backRequested, this, &MainWindow::showHome);
-    connect(watchConn_, &WatchConnectScreen::backRequested, this, &MainWindow::showHome);
+    connect(watchConn_, &WatchConnectScreen::backRequested, this, [this]() {
+        watchConn_->setConnecting(false);
+        showHome();
+    });
 
     connect(hostScreen_, &HostScreen::createRequested, this, &MainWindow::startHost);
     connect(joinScreen_, &JoinScreen::joinRequested, this, &MainWindow::startJoin);
@@ -75,29 +79,31 @@ void MainWindow::showHome() {
 }
 
 void MainWindow::teardown() {
+    // 一律 deleteLater：teardown 可能在页面按钮 clicked / socket 信号发射栈内被调用，
+    // 同步 delete 会删除正在发射信号的对象（UAF）。置空后不再访问这些对象。
     if (game_) {
         stack_->removeWidget(game_);
-        delete game_;
+        game_->deleteLater();
         game_ = nullptr;
     }
     if (watch_) {
         stack_->removeWidget(watch_);
-        delete watch_;
+        watch_->deleteLater();
         watch_ = nullptr;
     }
     if (localGame_) {
         stack_->removeWidget(localGame_);
-        delete localGame_;
+        localGame_->deleteLater();
         localGame_ = nullptr;
     }
     if (server_) {
         server_->stop();
-        delete server_;
+        server_->deleteLater();
         server_ = nullptr;
     }
     if (client_) {
         client_->close();
-        delete client_;
+        client_->deleteLater();
         client_ = nullptr;
     }
 }
@@ -127,13 +133,27 @@ void MainWindow::startJoin(const QString& nick, const QString& host, quint16 por
                            bool allowAI) {
     teardown();
     client_ = new GameClient(this);
-    connect(client_, &GameClient::connectFailed, this, [this](const QString& err) {
+    connFailedConn_ = connect(client_, &GameClient::connectFailed, this,
+                              [this](const QString& err) {
         QMessageBox::warning(this, QStringLiteral("加入房间"),
                              QStringLiteral("连接失败：%1").arg(err));
         teardown();
         stack_->setCurrentWidget(joinScreen_);
     });
     connect(client_, &GameClient::welcomeReceived, this, [this, nick, allowAI]() {
+        disconnect(connFailedConn_); // 对局中 socket 错误只走 socketClosed 路径
+        // 房间已有棋手时服务端会按旁观分配：转入旁观界面
+        if (client_->color == QLatin1String("watcher")) {
+            QMessageBox::information(this, QStringLiteral("加入房间"),
+                                     QStringLiteral("房间已有对局双方，已以旁观身份进入。"));
+            watch_ = new WatchScreen(client_);
+            connect(watch_, &WatchScreen::leaveRequested, this, &MainWindow::showHome);
+            stack_->addWidget(watch_);
+            stack_->setCurrentWidget(watch_);
+            setWindowTitle(QStringLiteral("五子棋  旁观模式  房间 %1").arg(client_->room));
+            resize(1200, 800);
+            return;
+        }
         const int myColor = client_->color == QLatin1String("black") ? 1 : 2;
         const QString oppName = myColor == 1 ? client_->whiteName : client_->blackName;
         const int hostColor = myColor == 1 ? 2 : 1;
@@ -158,7 +178,8 @@ void MainWindow::startJoin(const QString& nick, const QString& host, quint16 por
 void MainWindow::startWatch(const QString& nick, const QString& host, quint16 port) {
     teardown();
     client_ = new GameClient(this);
-    connect(client_, &GameClient::connectFailed, this, [this](const QString& err) {
+    connFailedConn_ = connect(client_, &GameClient::connectFailed, this,
+                              [this](const QString& err) {
         watchConn_->setConnecting(false);
         QMessageBox::warning(this, QStringLiteral("旁观对局"),
                              QStringLiteral("连接失败：%1").arg(err));
@@ -166,7 +187,9 @@ void MainWindow::startWatch(const QString& nick, const QString& host, quint16 po
         stack_->setCurrentWidget(watchConn_);
     });
     connect(client_, &GameClient::welcomeReceived, this, [this]() {
+        disconnect(connFailedConn_);
         watch_ = new WatchScreen(client_);
+        connect(watch_, &WatchScreen::leaveRequested, this, &MainWindow::showHome);
         stack_->addWidget(watch_);
         stack_->setCurrentWidget(watch_);
         setWindowTitle(QStringLiteral("五子棋  旁观模式  房间 %1").arg(client_->room));

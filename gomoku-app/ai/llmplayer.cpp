@@ -19,7 +19,16 @@ void LlmPlayer::requestMove(const QVector<QPair<int, int>>& moves, int myColor,
     sendRequest();
 }
 
-void LlmPlayer::cancel() { cancelled_ = true; }
+void LlmPlayer::cancel() {
+    cancelled_ = true;
+    ++requestId_; // 使在途回复失效
+    if (current_) {
+        disconnect(current_, nullptr, this, nullptr);
+        current_->abort();
+        current_->deleteLater();
+        current_ = nullptr;
+    }
+}
 
 QString LlmPlayer::boardText() const {
     // 0=空 1=黑 2=白，行列号 1-15
@@ -38,18 +47,37 @@ QString LlmPlayer::boardText() const {
 }
 
 bool LlmPlayer::parseMove(const QString& content, int& row, int& col) const {
-    // 取回复中第一组 1-15 范围内的两个数字作为行列。
+    auto acceptable = [this](int r, int c) {
+        if (r < 1 || r > 15 || c < 1 || c > 15) return false;
+        for (const auto& mv : moves_)
+            if (mv.first == r - 1 && mv.second == c - 1) return false; // 已有棋子
+        return true;
+    };
+    // 优先匹配“行 X 列 Y”格式
+    static const QRegularExpression rowColRe(
+        QStringLiteral("行[^\\d]{0,6}(\\d{1,2})[^\\d]{0,8}列[^\\d]{0,6}(\\d{1,2})"));
+    const QRegularExpressionMatch rc = rowColRe.match(content);
+    if (rc.hasMatch() && acceptable(rc.captured(1).toInt(), rc.captured(2).toInt())) {
+        row = rc.captured(1).toInt() - 1;
+        col = rc.captured(2).toInt() - 1;
+        return true;
+    }
+    // 否则取回复中最后一组两个数字（模型常在结尾给结论）
     static const QRegularExpression re(QStringLiteral("(\\d{1,2})[^\\d]+(\\d{1,2})"));
-    const QRegularExpressionMatch m = re.match(content);
-    if (!m.hasMatch()) return false;
-    const int r = m.captured(1).toInt();
-    const int c = m.captured(2).toInt();
-    if (r < 1 || r > 15 || c < 1 || c > 15) return false;
-    for (const auto& mv : moves_)
-        if (mv.first == r - 1 && mv.second == c - 1) return false; // 已有棋子
-    row = r - 1;
-    col = c - 1;
-    return true;
+    QRegularExpressionMatchIterator it = re.globalMatch(content);
+    QList<QPair<int, int>> pairs;
+    while (it.hasNext()) {
+        const QRegularExpressionMatch m = it.next();
+        pairs.append({m.captured(1).toInt(), m.captured(2).toInt()});
+    }
+    for (int i = pairs.size() - 1; i >= 0; --i) {
+        if (acceptable(pairs[i].first, pairs[i].second)) {
+            row = pairs[i].first - 1;
+            col = pairs[i].second - 1;
+            return true;
+        }
+    }
+    return false;
 }
 
 void LlmPlayer::sendRequest() {
@@ -78,13 +106,17 @@ void LlmPlayer::sendRequest() {
     QNetworkRequest req(QUrl(base + QStringLiteral("/chat/completions")));
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setRawHeader("Authorization", "Bearer " + cfg_.apiKey.toUtf8());
+    req.setTransferTimeout(30000); // 30 秒超时
     QNetworkReply* reply = nam_->post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() { onReply(reply); });
+    current_ = reply;
+    const int id = ++requestId_;
+    connect(reply, &QNetworkReply::finished, this, [this, reply, id]() { onReply(reply, id); });
 }
 
-void LlmPlayer::onReply(QNetworkReply* reply) {
+void LlmPlayer::onReply(QNetworkReply* reply, int requestId) {
     reply->deleteLater();
-    if (cancelled_) return;
+    if (reply == current_) current_ = nullptr;
+    if (cancelled_ || requestId != requestId_) return; // 陈旧回复直接丢弃
     if (reply->error() != QNetworkReply::NoError) {
         emit failed(QStringLiteral("大模型请求失败：%1").arg(reply->errorString()));
         return;
