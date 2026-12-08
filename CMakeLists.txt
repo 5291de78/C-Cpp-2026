@@ -15,7 +15,7 @@ add_executable(p01_running_letter level1/p01_running_letter/main.cpp
         level2/PI/HPF.cpp)
 
 add_executable(p02_is_prime level1/p02_is_prime/main.cpp
-        level2/PI/calculate.cpp)
+        level1/p02_is_prime/miller.cpp)
 
 add_executable(p03_all_primes level1/p03_all_primes/main.cpp
         level2/PI/calculate.cpp)

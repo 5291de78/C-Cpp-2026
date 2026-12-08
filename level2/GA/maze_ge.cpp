@@ -1,7 +1,4 @@
 #include<iostream>
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #include<windows.h>
 #pragma comment(lib, "User32.lib")
 #include<conio.h>
@@ -13,6 +10,7 @@
 #include<ctime>
 #include<limits>
 #include "maze_ge.h"
+#define NOMINMAX
 using namespace std;
 
 //https://blog.csdn.net/imred/article/details/105329806
@@ -28,14 +26,16 @@ int gcd(int a, int b)
 }
 
 
-
+int size_c = 0;
 
 //============显示+============================
 
+
+
 void screen::config_(){
     SetProcessDPIAware();
-    DEVMODEA dm{};
-    dm.dmSize = sizeof(DEVMODEA);
+    DEVMODE dm{};
+    dm.dmSize = sizeof(DEVMODE);
     if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm))
     {
         int w = dm.dmPelsWidth;
@@ -93,9 +93,6 @@ AdjacencyList::AdjacencyList(int row, int column)
         }
 }
 
-int AdjacencyList::row() const { return m_row; }
-int AdjacencyList::column() const { return m_column; }
-
 void AdjacencyList::connect(int i, int j)
 {
     m_index2neighbor[i].push_back(j);
@@ -114,6 +111,15 @@ const std::vector<int>& AdjacencyList::neighbor(int i) const { return m_index2ne
 const std::vector<int>& AdjacencyList::surround(int i) const { return m_index2surround[i]; }
 
 //============生成器============================
+
+class DeepFirstSearch
+{
+public:
+    DeepFirstSearch(int row, int column) : m_row(row), m_column(column) {}
+    AdjacencyList generate();
+private:
+    int m_row, m_column;
+};
 
 AdjacencyList DeepFirstSearch::generate()
 {
@@ -209,96 +215,109 @@ char readKey() {
 
 //============游戏层============================
 
-int maze::leftTime() const {
-    int used = (int)(time(nullptr) - t0);
-    return limit - used;
-}
+class maze {
+private:
+    AdjacencyList g;         // 迷宫地图（邻接表）
+    int R, C;                // 行、列
+    int pr, pc;              // 玩家(e)位置
+    int tr, tc;              // 宝藏($)位置
+    time_t t0;               // 开始时间
+    int score;               // 得分
+    int limit;               // 时间限制(秒)
+    std::mt19937 rng;
 
-maze::maze(int difficulty) : rng(std::random_device{}()) {
-    difficulty *= 2;
-    R = difficulty + 2;           // 难度决定迷宫大小
-    C = difficulty * 2 + 2;
-    DeepFirstSearch gen(R, C);
-    g = gen.generate();
-    pr = pc = 0;                  // 玩家从左上出发
-    tr = R - 1; tc = C - 1;       // $ 在右下角
-    t0 = time(nullptr);
-    score = 0;
-    limit = 60 + difficulty * 15; // 难度越高时间越多，奖励也更高
-}
-
-bool maze::timeUp() const { return leftTime() <= 0; }
-
-// 按方向移动：目标格在 neighbor 列表里(没墙)才走
-void maze::move(char key) {
-    int nr = pr, nc = pc;
-    if (key == 'W' || key == 'w') nr--;
-    else if (key == 'S' || key == 's') nr++;
-    else if (key == 'A' || key == 'a') nc--;
-    else if (key == 'D' || key == 'd') nc++;
-    else return;
-    if (nr < 0 || nr >= R || nc < 0 || nc >= C) return;                 // 越界
-    if (!linked(g, g_id(pr, pc, C), g_id(nr, nc, C))) return;           // 有墙
-    pr = nr; pc = nc;
-}
-
-// 到达出口($)：得分 = 剩余秒数 * 难度；返回是否到达（C/2 = difficulty+1，难度越高奖励越高）
-bool maze::checkTreasure() {
-    if (pr == tr && pc == tc) {
-        score += leftTime() * (C / 2);
-        return true;
+    int leftTime() const {
+        int used = (int)(time(nullptr) - t0);
+        return limit - used;
     }
-    return false;
-}
 
-// 把 $ 随机挪到别处（避开玩家当前位置）
-void maze::relocateTreasure() {
-    uniform_int_distribution<int> rr(0, R - 1), rc(0, C - 1);
-    do { tr = rr(rng); tc = rc(rng); }
-    while (tr == pr && tc == pc);
-}
+public:
+    maze(int difficulty) : rng(std::random_device{}()) {
+        difficulty *= 2;
+        R = difficulty + 2;           // 难度决定迷宫大小
+        C = difficulty * 2 + 2;
+        DeepFirstSearch gen(R, C);
+        g = gen.generate();
+        pr = pc = 0;                  // 玩家从左上出发
+        tr = R - 1; tc = C - 1;       // $ 在右下角
+        t0 = time(nullptr);
+        score = 0;
+        limit = 60 + difficulty * 15; // 难度越高时间越多，奖励也更高
+    }
 
-// 画一帧：showPath=true 时叠加 BFS 正确路线
-void maze::draw(bool showPath) const {
-    system("cls");
-    cout << "Time: " << leftTime() << "s   Score: " << score
-         << "   [WASD]=move  [E]=route  [X]=exit\n";
+    bool timeUp() const { return leftTime() <= 0; }
 
-    vector<bool> onPath((size_t)R * C, false);
-    if (showPath)
-        for (int p : bfsPath(g, g_id(pr, pc, C), g_id(tr, tc, C)))
-            onPath[(size_t)p] = true;
+    // 按方向移动：目标格在 neighbor 列表里(没墙)才走
+    void move(char key) {
+        int nr = pr, nc = pc;
+        if (key == 'W' || key == 'w') nr--;
+        else if (key == 'S' || key == 's') nr++;
+        else if (key == 'A' || key == 'a') nc--;
+        else if (key == 'D' || key == 'd') nc++;
+        else return;
+        if (nr < 0 || nr >= R || nc < 0 || nc >= C) return;                 // 越界
+        if (!linked(g, g_id(pr, pc, C), g_id(nr, nc, C))) return;           // 有墙
+        pr = nr; pc = nc;
+    }
 
-    auto cellCh = [&](int r, int c) -> char {
-        if (r == pr && c == pc) return 'e';
-        if (r == tr && c == tc) return '$';
-        if (onPath[(size_t)g_id(r, c, C)]) return '*';
-        return ' ';
-    };
-
-    cout << '+';
-    for (int c = 0; c < C; c++) cout << "---+";
-    cout << '\n';
-    for (int r = 0; r < R; r++) {
-        cout << '|';
-        for (int c = 0; c < C; c++) {
-            cout << ' ' << cellCh(r, c) << ' ';
-            cout << (c < C - 1 && !linked(g, g_id(r,c,C), g_id(r,c+1,C)) ? '|' : ' ');
+    // 到达出口($)：得分 = 剩余秒数 * 难度；返回是否到达（C/2 = difficulty+1，难度越高奖励越高）
+    bool checkTreasure() {
+        if (pr == tr && pc == tc) {
+            score += leftTime() * (C / 2);
+            return true;
         }
+        return false;
+    }
+
+    // 把 $ 随机挪到别处（避开玩家当前位置）
+    void relocateTreasure() {
+        uniform_int_distribution<int> rr(0, R - 1), rc(0, C - 1);
+        do { tr = rr(rng); tc = rc(rng); }
+        while (tr == pr && tc == pc);
+    }
+
+    // 画一帧：showPath=true 时叠加 BFS 正确路线
+    void draw(bool showPath) const {
+        system("cls");
+        cout << "Time: " << leftTime() << "s   Score: " << score
+             << "   [WASD]=move  [E]=route  [X]=exit\n";
+
+        vector<bool> onPath((size_t)R * C, false);
+        if (showPath)
+            for (int p : bfsPath(g, g_id(pr, pc, C), g_id(tr, tc, C)))
+                onPath[(size_t)p] = true;
+
+        auto cellCh = [&](int r, int c) -> char {
+            if (r == pr && c == pc) return 'e';
+            if (r == tr && c == tc) return '$';
+            if (onPath[(size_t)g_id(r, c, C)]) return '*';
+            return ' ';
+        };
+
+        cout << '+';
+        for (int c = 0; c < C; c++) cout << "---+";
         cout << '\n';
-        if (r < R - 1) {
-            cout << '+';
-            for (int c = 0; c < C; c++)
-                cout << (!linked(g, g_id(r,c,C), g_id(r+1,c,C)) ? "---+" : "   +");
+        for (int r = 0; r < R; r++) {
+            cout << '|';
+            for (int c = 0; c < C; c++) {
+                cout << ' ' << cellCh(r, c) << ' ';
+                cout << (c < C - 1 && !linked(g, g_id(r,c,C), g_id(r,c+1,C)) ? '|' : ' ');
+            }
             cout << '\n';
+            if (r < R - 1) {
+                cout << '+';
+                for (int c = 0; c < C; c++)
+                    cout << (!linked(g, g_id(r,c,C), g_id(r+1,c,C)) ? "---+" : "   +");
+                cout << '\n';
+            }
         }
+        cout << '+';
+        for (int c = 0; c < C; c++) cout << "---+";
+        cout << '\n';
     }
-    cout << '+';
-    for (int c = 0; c < C; c++) cout << "---+";
-    cout << '\n';
-}
 
-void maze::gameOver(const string& reason) const {
-    draw(false);
-    cout << reason << "\nFINAL SCORE: " << score << '\n';
-}
+    void gameOver(const string& reason) const {
+        draw(false);
+        cout << reason << "\nFINAL SCORE: " << score << '\n';
+    }
+};
