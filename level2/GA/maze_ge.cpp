@@ -93,6 +93,9 @@ AdjacencyList::AdjacencyList(int row, int column)
         }
 }
 
+int AdjacencyList::row() const { return m_row; }
+int AdjacencyList::column() const { return m_column; }
+
 void AdjacencyList::connect(int i, int j)
 {
     m_index2neighbor[i].push_back(j);
