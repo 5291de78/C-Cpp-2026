@@ -8,3 +8,4 @@
 ### 参考：
 
 [神经网络入门](http://blog.csdn.net/zzwu/article/details/574931) 
+https://www.bilibili.com/video/BV134421U77t/?spm_id_from=333.337.search-card.all.click&vd_source=da89a5081b12b76ae7b20ea19158d009
